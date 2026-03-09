@@ -1,0 +1,65 @@
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.2
+    command:
+      - start-dev
+      - --http-port=9080
+      - --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HTTP_PORT: "9080"
+      # keycloak.localtest.me resolves to 127.0.0.1 via public DNS, so it is
+      # reachable from the host browser (port 9080 is published) and from other
+      # containers through the Docker network alias below.
+      KC_HOSTNAME: "http://keycloak.localtest.me:9080"
+    volumes:
+      - ./keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json:ro
+    ports:
+      - "9080:9080"
+    networks:
+      internal:
+        aliases:
+          - keycloak.localtest.me
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/localhost/9080 && printf 'GET /realms/oauth2-proxy-test/.well-known/openid-configuration HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && cat <&3 | grep -q 'issuer' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+
+  oauth2-proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.8.2
+    command:
+      - --config=/oauth2-proxy.cfg
+    volumes:
+      - ./oauth2-proxy/oauth2-proxy-keycloak.cfg:/oauth2-proxy.cfg:ro
+    ports:
+      - "4180:4180"
+    networks:
+      - internal
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      app:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:4180/ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  app:
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    networks:
+      - internal
+    environment:
+      NODE_ENV: production
+
+networks:
+  internal:
+    driver: bridge
